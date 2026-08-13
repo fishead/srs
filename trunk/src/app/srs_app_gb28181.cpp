@@ -138,6 +138,13 @@ void SrsGbSession::setup_owner(SrsSharedResource<SrsGbSession>* wrapper, ISrsInt
     owner_cid_ = owner_cid;
 }
 
+void SrsGbSession::interrupt()
+{
+    if (owner_coroutine_) {
+        owner_coroutine_->interrupt();
+    }
+}
+
 void SrsGbSession::on_executor_done(ISrsInterruptable* executor)
 {
     owner_coroutine_ = NULL;
@@ -872,8 +879,9 @@ srs_error_t SrsGbSipTcpConn::invite_request(uint32_t* pssrc)
 
 void SrsGbSipTcpConn::interrupt()
 {
-    receiver_->interrupt();
-    sender_->interrupt();
+    // External SIP sessions do not initialize the built-in SIP transport.
+    if (receiver_) receiver_->interrupt();
+    if (sender_) sender_->interrupt();
     if (owner_coroutine_) owner_coroutine_->interrupt();
 }
 
@@ -2771,6 +2779,16 @@ srs_error_t SrsGoApiGbPublish::do_serve_http(ISrsHttpResponseWriter* w, ISrsHttp
     }
     uint64_t ssrc = atoi(prop->to_str().c_str());
 
+    if (r->is_http_delete()) {
+        if ((err = unbind_session(id, ssrc)) != srs_success) {
+            return srs_error_wrap(err, "unbind session");
+        }
+
+        res->set("code", SrsJsonAny::integer(ERROR_SUCCESS));
+        srs_trace("GB unpublish id=%s, ssrc=%lu", id.c_str(), ssrc);
+        return err;
+    }
+
     if ((err = bind_session(id, ssrc)) != srs_success) {
         return srs_error_wrap(err, "bind session");
     }
@@ -2820,5 +2838,23 @@ srs_error_t SrsGoApiGbPublish::bind_session(std::string id, uint64_t ssrc)
     return err;
 }
 
-SrsResourceManager* _srs_gb_manager = NULL;
+srs_error_t SrsGoApiGbPublish::unbind_session(std::string id, uint64_t ssrc)
+{
+    SrsSharedResource<SrsGbSession>* by_id = dynamic_cast<SrsSharedResource<SrsGbSession>*>(_srs_gb_manager->find_by_id(id));
+    SrsSharedResource<SrsGbSession>* by_ssrc = dynamic_cast<SrsSharedResource<SrsGbSession>*>(_srs_gb_manager->find_by_fast_id(ssrc));
 
+    // Deleting an already absent session is idempotent.
+    if (!by_id && !by_ssrc) {
+        return srs_success;
+    }
+
+    // Both identifiers fence the delete against a delayed request for an older session.
+    if (!by_id || !by_ssrc || by_id != by_ssrc) {
+        return srs_error_new(ERROR_SYSTEM_STREAM_BUSY, "session ownership mismatch, id=%s, ssrc=%lu", id.c_str(), ssrc);
+    }
+
+    by_id->get()->interrupt();
+    return srs_success;
+}
+
+SrsResourceManager* _srs_gb_manager = NULL;

@@ -103,6 +103,13 @@ std::string srs_gb_sip_state(SrsGbSipState state);
 //      }
 // Response:
 //      {"port":9000, "is_tcp": true}
+//
+// Unpublish request:
+//      DELETE /gb/v1/publish/
+//      {
+//              "id": "...",
+//              "ssrc": "..."
+//      }
 class SrsGoApiGbPublish : public ISrsHttpHandler
 {
 private:
@@ -115,6 +122,7 @@ public:
 private:
     virtual srs_error_t do_serve_http(ISrsHttpResponseWriter* w, ISrsHttpMessage* r, SrsJsonObject* res);
     srs_error_t bind_session(std::string stream, uint64_t ssrc);
+    srs_error_t unbind_session(std::string stream, uint64_t ssrc);
 };
 
 // The main logic object for GB, the session.
@@ -175,6 +183,8 @@ public:
     void setup(SrsConfDirective* conf);
     // Setup the owner, the wrapper is the shared ptr, the interruptable object is the coroutine, and the cid is the context id.
     void setup_owner(SrsSharedResource<SrsGbSession>* wrapper, ISrsInterruptable* owner_coroutine, ISrsContextIdSetter* owner_cid);
+    // Interrupt the session so the executor removes it through the resource manager.
+    void interrupt();
 // Interface ISrsExecutorHandler
 public:
     virtual void on_executor_done(ISrsInterruptable* executor);
@@ -719,4 +729,3 @@ extern void srs_sip_parse_address(const std::string& address, std::string& user,
 extern SrsResourceManager* _srs_gb_manager;
 
 #endif
-

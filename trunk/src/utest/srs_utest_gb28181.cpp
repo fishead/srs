@@ -16,6 +16,7 @@ using namespace std;
 #include <srs_kernel_file.hpp>
 #include <srs_utest_kernel.hpp>
 #include <srs_app_http_static.hpp>
+#include <srs_app_config.hpp>
 #include <srs_protocol_utility.hpp>
 #include <srs_core_autofree.hpp>
 #include <srs_app_gb28181.hpp>
@@ -1957,3 +1958,122 @@ VOID TEST(KernelPSTest, PsPacketDecodePrivateStream)
     EXPECT_EQ(0, context.recover_);
 }
 
+class MockGbPublishRequest : public SrsHttpMessage
+{
+public:
+    string body_;
+public:
+    virtual srs_error_t body_read_all(string& body)
+    {
+        body = body_;
+        return srs_success;
+    }
+};
+
+class MockGbSessionOwner : public ISrsInterruptable, public ISrsContextIdSetter
+{
+public:
+    bool interrupted_;
+public:
+    MockGbSessionOwner() { interrupted_ = false; }
+    virtual void interrupt() { interrupted_ = true; }
+    virtual srs_error_t pull() { return srs_success; }
+    virtual void set_cid(const SrsContextId&) {}
+};
+
+VOID TEST(ProtocolGbApiTest, DeleteExternalSession)
+{
+    srs_error_t err = srs_success;
+
+    SrsResourceManager manager("GB-Test");
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsResourceManager* previous_manager = _srs_gb_manager;
+    _srs_gb_manager = &manager;
+
+    SrsGbSession* raw_session = new SrsGbSession();
+    SrsSharedResource<SrsGbSession>* session = new SrsSharedResource<SrsGbSession>(raw_session);
+    MockGbSessionOwner owner;
+    raw_session->setup_owner(session, &owner, &owner);
+    manager.add_with_id("session-a", session);
+    manager.add_with_fast_id(1234567890, session);
+
+    SrsConfDirective conf;
+    SrsGoApiGbPublish api(&conf);
+    MockGbPublishRequest request;
+    request.set_basic(HTTP_REQUEST, HTTP_DELETE, (http_status)200, -1);
+    request.body_ = "{\"id\":\"session-a\",\"ssrc\":\"1234567890\"}";
+    MockResponseWriter response;
+
+    HELPER_ASSERT_SUCCESS(api.serve_http(&response, &request));
+    EXPECT_TRUE(owner.interrupted_);
+    EXPECT_PRED2(is_string_contain, "\"code\":0", HELPER_BUFFER2STR(&response.io.out_buffer));
+
+    manager.remove(session);
+    srs_usleep(0);
+    _srs_gb_manager = previous_manager;
+}
+
+VOID TEST(ProtocolGbApiTest, DeleteExternalSessionRequiresMatchingIdentity)
+{
+    srs_error_t err = srs_success;
+
+    SrsResourceManager manager("GB-Test");
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsResourceManager* previous_manager = _srs_gb_manager;
+    _srs_gb_manager = &manager;
+
+    SrsGbSession* raw_session = new SrsGbSession();
+    SrsSharedResource<SrsGbSession>* session = new SrsSharedResource<SrsGbSession>(raw_session);
+    MockGbSessionOwner owner;
+    raw_session->setup_owner(session, &owner, &owner);
+    manager.add_with_id("session-a", session);
+    manager.add_with_fast_id(1234567890, session);
+
+    SrsConfDirective conf;
+    SrsGoApiGbPublish api(&conf);
+    MockGbPublishRequest request;
+    request.set_basic(HTTP_REQUEST, HTTP_DELETE, (http_status)200, -1);
+    request.body_ = "{\"id\":\"session-a\",\"ssrc\":\"1234567891\"}";
+    MockResponseWriter response;
+
+    HELPER_ASSERT_SUCCESS(api.serve_http(&response, &request));
+    EXPECT_FALSE(owner.interrupted_);
+    EXPECT_PRED2(is_string_contain, "\"code\":1028", HELPER_BUFFER2STR(&response.io.out_buffer));
+    EXPECT_EQ(session, manager.find_by_id("session-a"));
+    EXPECT_EQ(session, manager.find_by_fast_id(1234567890));
+
+    manager.remove(session);
+    srs_usleep(0);
+    _srs_gb_manager = previous_manager;
+}
+
+VOID TEST(ProtocolGbApiTest, DeleteMissingExternalSessionIsIdempotent)
+{
+    srs_error_t err = srs_success;
+
+    SrsResourceManager manager("GB-Test");
+    HELPER_ASSERT_SUCCESS(manager.start());
+
+    SrsResourceManager* previous_manager = _srs_gb_manager;
+    _srs_gb_manager = &manager;
+
+    SrsConfDirective conf;
+    SrsGoApiGbPublish api(&conf);
+    MockGbPublishRequest request;
+    request.set_basic(HTTP_REQUEST, HTTP_DELETE, (http_status)200, -1);
+    request.body_ = "{\"id\":\"missing\",\"ssrc\":\"1234567890\"}";
+    MockResponseWriter response;
+
+    HELPER_ASSERT_SUCCESS(api.serve_http(&response, &request));
+    EXPECT_PRED2(is_string_contain, "\"code\":0", HELPER_BUFFER2STR(&response.io.out_buffer));
+
+    _srs_gb_manager = previous_manager;
+}
+
+VOID TEST(ProtocolGbApiTest, InterruptUninitializedExternalSipTransport)
+{
+    SrsGbSession session;
+    session.sip_transport()->interrupt();
+}
